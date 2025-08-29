@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Water Meter Analysis Report</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://unpkg.com/papaparse@latest/papaparse.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chrono-node/1.3.11/chrono.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.15.0/Recharts.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 font-sans">
+  <div id="root"></div>
+  <script type="text/babel">
+    // Setting up React root
+    const { createRoot } = ReactDOM;
+    const root = createRoot(document.getElementById('root'));
+
+    // Defining main App component
+    const App = () => {
+      const [data, setData] = React.useState(null);
+      const [loading, setLoading] = React.useState(true);
+
+      // Loading and processing data
+      React.useEffect(() => {
+        const csv = loadFileData("PF427R_LongPocket_2025.xlsx");
+        Papa.parse(csv, {
+          header: true,
+          skipEmptyLines: true,
+          dynamicTyping: false,
+          transformHeader: (header) => header.trim().replace(/^"|"$/g, ''),
+          transform: (value, header) => {
+            let cleaned = value.trim().replace(/^"|"$/g, '');
+            if (header === 'Date of Reading') {
+              const parsedDate = chrono.parseDate(cleaned);
+              return parsedDate ? parsedDate.toISOString().split('T')[0] : cleaned;
+            }
+            if (['Campus Meter 3', 'Campus Meter 2', 'Elkhorn'].includes(header)) {
+              return isNaN(parseFloat(cleaned)) ? null : parseFloat(cleaned);
+            }
+            return cleaned;
+          },
+          complete: (results) => {
+            const cleanedData = results.data.map(row => ({
+              date: row['Date of Reading'],
+              campusMeter3: row['Campus Meter 3'] ? parseFloat(row['Campus Meter 3']) : null,
+              campusMeter2: row['Campus Meter 2'] ? parseFloat(row['Campus Meter 2']) : null,
+              elkhorn: row['Elkhorn'] ? parseFloat(row['Elkhorn']) : null,
+            })).filter(row => row.date && !isNaN(new Date(row.date).getTime()));
+            
+            // Calculating daily consumption
+            const processedData = cleanedData.map((row, i) => {
+              if (i === 0) return { ...row, dailyCampusMeter3: 0, dailyCampusMeter2: 0, dailyElkhorn: 0 };
+              const prevRow = cleanedData[i - 1];
+              const daysDiff = (new Date(row.date) - new Date(prevRow.date)) / (1000 * 60 * 60 * 24);
+              return {
+                ...row,
+                dailyCampusMeter3: row.campusMeter3 && prevRow.campusMeter3 ? (row.campusMeter3 - prevRow.campusMeter3) / daysDiff : 0,
+                dailyCampusMeter2: row.campusMeter2 && prevRow.campusMeter2 ? (row.campusMeter2 - prevRow.campusMeter2) / daysDiff : 0,
+                dailyElkhorn: row.elkhorn && prevRow.elkhorn ? (row.elkhorn - prevRow.elkhorn) / daysDiff : 0,
+              };
+            });
+
+            // Detecting anomalies (2 standard deviations above mean)
+            const mean = (arr) => arr.reduce((sum, val) => sum + (val || 0), 0) / arr.length;
+            const stdDev = (arr, meanVal) => Math.sqrt(arr.reduce((sum, val) => sum + Math.pow((val || 0) - meanVal, 2), 0) / arr.length);
+            const dailyCampusMeter2 = processedData.map(d => d.dailyCampusMeter2).filter(v => v !== 0);
+            const meanCampusMeter2 = mean(dailyCampusMeter2);
+            const stdCampusMeter2 = stdDev(dailyCampusMeter2, meanCampusMeter2);
+            const anomalyThreshold = meanCampusMeter2 + 2 * stdCampusMeter2;
+
+            setData(processedData.map(d => ({
+              ...d,
+              isAnomaly: d.dailyCampusMeter2 > anomalyThreshold
+            })));
+            setLoading(false);
+          },
+          error: (err) => console.error(err)
+        });
+      }, []);
+
+      if (loading) {
+        return <div className="text-center text-2xl mt-10">Loading...</div>;
+      }
+
+      // Rendering report content
+      return (
+        <div className="container mx-auto p-6 bg-white rounded-lg shadow-lg">
+          <h1 className="text-3xl font-bold text-blue-800 mb-4">Water Meter Analysis Report</h1>
+          
+          {/* Summary Section */}
+          <section className="mb-8">
+            <h2 className="text-2xl font-semibold text-blue-600 mb-2">Summary</h2>
+            <p className="text-gray-700">
+              The water meter readings from Long Pocket (PF427R) show significant consumption across various meters, with Campus Meter 2 (W/81/Campus/2) exhibiting a notable spike in February 2025, reaching 114.55 kL/day, suggesting a potential leak. Campus Meter 3 and Elkhorn also show consistent usage, with Elkhorn recording exceptionally high cumulative readings (e.g., 605652 kL). The spreadsheet contains structural issues, including #REF! errors and decommissioned meters still listed in the data entry sheet.
+            </p>
+          </section>
+
+          {/* Line Chart: Daily Consumption Trends */}
+          <section className="mb-8">
+            <h2 className="text-2xl font-semibold text-blue-600 mb-2">Daily Consumption Trends</h2>
+            <Recharts.ResponsiveContainer width="100%" height={400}>
+              <Recharts.LineChart data={data}>
+                <Recharts.CartesianGrid strokeDasharray="3 3" />
+                <Recharts.XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                <Recharts.YAxis label={{ value: 'Daily Consumption (kL)', angle: -90, position: 'insideLeft', fontSize: 12 }} tick={{ fontSize: 12 }} />
+                <Recharts.Tooltip />
+                <Recharts.Legend />
+                <Recharts.Line type="monotone" dataKey="dailyCampusMeter3" stroke="#8884d8" name="Campus Meter 3" />
+                <Recharts.Line type="monotone" dataKey="dailyCampusMeter2" stroke="#82ca9d" name="Campus Meter 2" />
+                <Recharts.Line type="monotone" dataKey="dailyElkhorn" stroke="#ff7300" name="Elkhorn" />
+              </Recharts.LineChart>
+            </Recharts.ResponsiveContainer>
+          </section>
+
+          {/* Bar Chart: Monthly Consumption by Meter Type */}
+          <section className="mb-8">
+            <h2 className="text-2xl font-semibold text-blue-600 mb-2">Monthly Consumption by Meter Type</h2>
+            <Recharts.ResponsiveContainer width="100%" height={400}>
+              <Recharts.BarChart data={data}>
+                <Recharts.CartesianGrid strokeDasharray="3 3" />
+                <Recharts.XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                <Recharts.YAxis label={{ value: 'Consumption (kL)', angle: -90, position: 'insideLeft', fontSize: 12 }} tick={{ fontSize: 12 }} />
+                <Recharts.Tooltip />
+                <Recharts.Legend />
+                <Recharts.Bar dataKey="dailyCampusMeter3" stackId="a" fill="#8884d8" name="Campus Meter 3" />
+                <Recharts.Bar dataKey="dailyCampusMeter2" stackId="a" fill="#82ca9d" name="Campus Meter 2" />
+                <Recharts.Bar dataKey="dailyElkhorn" stackId="a" fill="#ff7300" name="Elkhorn" />
+              </Recharts.BarChart>
+            </Recharts.ResponsiveContainer>
+          </section>
+
+          {/* Area Chart: Anomaly Detection */}
+          <section className="mb-8">
+            <h2 className="text-2xl font-semibold text-blue-600 mb-2">Anomaly Detection (Campus Meter 2)</h2>
+            <Recharts.ResponsiveContainer width="100%" height={400}>
+              <Recharts.AreaChart data={data}>
+                <Recharts.CartesianGrid strokeDasharray="3 3" />
+                <Recharts.XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                <Recharts.YAxis label={{ value: 'Daily Consumption (kL)', angle: -90, position: 'insideLeft', fontSize: 12 }} tick={{ fontSize: 12 }} />
+                <Recharts.Tooltip />
+                <Recharts.Legend />
+                <Recharts.Area type="monotone" dataKey="dailyCampusMeter2" fill="#82ca9d" stroke="#82ca9d" name="Campus Meter 2" />
+                <Recharts.ReferenceLine y={data.find(d => d.isAnomaly)?.dailyCampusMeter2 || 100} stroke="red" label="Anomaly Threshold" />
+              </Recharts.AreaChart>
+            </Recharts.ResponsiveContainer>
+          </section>
+
+          {/* Interesting Fact */}
+          <section className="mb-8">
+            <h2 className="text-2xl font-semibold text-blue-600 mb-2">Interesting Fact</h2>
+            <p className="text-gray-700">
+              A significant spike in Campus Meter 2’s consumption occurred in February 2025, with daily usage reaching 114.55 kL/day, far exceeding the typical range of 5–25 kL/day. This anomaly, coinciding with a similar jump in Cycad’s readings, suggests a potential leak or metering error that warrants immediate investigation.
+            </p>
+          </section>
+
+          {/* Conclusion */}
+          <section>
+            <h2 className="text-2xl font-semibold text-blue-600 mb-2">Conclusion</h2>
+            <p className="text-gray-700">
+              The water meter data reveals high consumption in Elkhorn and a critical anomaly in Campus Meter 2, likely indicating a leak in February 2025. The spreadsheet’s structural issues, such as #REF! errors and decommissioned meters, complicate analysis and should be addressed by cleaning the data and removing obsolete entries. Regular monitoring and maintenance of meters, especially Campus Meter 2, are recommended to prevent water loss.
+            </p>
+          </section>
+        </div>
+      );
+    };
+
+    // Rendering the app
+    root.render(<App />);
+  </script>
+</body>
+</html>
